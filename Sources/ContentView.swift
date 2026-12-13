@@ -1,0 +1,347 @@
+import SwiftUI
+
+struct ContentView: View {
+    @EnvironmentObject var player: AudioPlayerManager
+    @EnvironmentObject var library: LibraryStore
+
+    @State private var selectedTab = 0
+    @State private var showNowPlaying = false
+
+    var body: some View {
+        ZStack(alignment: .bottom) {
+            TabView(selection: $selectedTab) {
+                SearchDiscoverView()
+                    .tabItem { Label("Discover", systemImage: "sparkles") }
+                    .tag(0)
+
+                LibraryTabView()
+                    .tabItem { Label("Library", systemImage: "music.note.list") }
+                    .tag(1)
+            }
+            .tint(Color(red: 0.35, green: 0.33, blue: 0.90))
+
+            if let track = player.currentTrack {
+                MiniPlayerBar(track: track) {
+                    showNowPlaying = true
+                }
+                .padding(.horizontal, 12)
+                .padding(.bottom, 56)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+        }
+        .sheet(isPresented: $showNowPlaying) {
+            NowPlayingSheet()
+                .environmentObject(player)
+                .environmentObject(library)
+                .presentationDragIndicator(.visible)
+        }
+    }
+}
+
+struct SearchDiscoverView: View {
+    @EnvironmentObject var player: AudioPlayerManager
+    @EnvironmentObject var library: LibraryStore
+
+    @State private var query = ""
+    @State private var results: [Track] = []
+    @State private var isLoading = false
+
+    let quickChips = ["Top India 2026", "Lo-Fi Chill", "Arijit Singh", "Bollywood Hits", "Punjabi Beats"]
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            ForEach(quickChips, id: \.self) { chip in
+                                Button(chip) {
+                                    query = chip
+                                    runSearch(chip)
+                                }
+                                .font(.subheadline.weight(.medium))
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 8)
+                                .background(.ultraThinMaterial, in: Capsule())
+                            }
+                        }
+                        .padding(.horizontal, 16)
+                    }
+
+                    if isLoading {
+                        ProgressView("Finding streams...")
+                            .frame(maxWidth: .infinity)
+                            .padding(.top, 40)
+                    } else if results.isEmpty {
+                        ContentUnavailableView(
+                            "Stream anything cleanly",
+                            systemImage: "waveform.circle",
+                            description: Text("Search a track, artist, or tap a vibe chip above.")
+                        )
+                        .padding(.top, 48)
+                    } else {
+                        LazyVStack(spacing: 8) {
+                            ForEach(results) { track in
+                                TrackRow(track: track) {
+                                    library.recordRecent(track)
+                                    player.play(track: track, in: results)
+                                }
+                            }
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.bottom, 120)
+                    }
+                }
+                .padding(.top, 8)
+            }
+            .navigationTitle("Muzo")
+            .searchable(text: $query, prompt: "Songs, artists, albums")
+            .onSubmit(of: .search) { runSearch(query) }
+            .task {
+                if results.isEmpty { runSearch("Top India 2026") }
+            }
+        }
+    }
+
+    private func runSearch(_ q: String) {
+        let trimmed = q.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        isLoading = true
+        Task {
+            let items = (try? await InnerTubeService.shared.searchSongs(query: trimmed)) ?? []
+            await MainActor.run {
+                results = items
+                isLoading = false
+            }
+        }
+    }
+}
+
+struct LibraryTabView: View {
+    @EnvironmentObject var player: AudioPlayerManager
+    @EnvironmentObject var library: LibraryStore
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if !library.favorites.isEmpty {
+                    Section("Favorites") {
+                        ForEach(library.favorites) { track in
+                            TrackRow(track: track) {
+                                player.play(track: track, in: library.favorites)
+                            }
+                        }
+                    }
+                }
+                if !library.recents.isEmpty {
+                    Section("Recently Played") {
+                        ForEach(library.recents) { track in
+                            TrackRow(track: track) {
+                                player.play(track: track, in: library.recents)
+                            }
+                        }
+                    }
+                }
+                if library.favorites.isEmpty && library.recents.isEmpty {
+                    ContentUnavailableView(
+                        "Your Library is empty",
+                        systemImage: "heart.circle",
+                        description: Text("Tracks you play or heart will show up here.")
+                    )
+                }
+            }
+            .navigationTitle("Library")
+        }
+    }
+}
+
+struct TrackRow: View {
+    let track: Track
+    let onTap: () -> Void
+
+    var body: some View {
+        Button(action: onTap) {
+            HStack(spacing: 12) {
+                AsyncImage(url: URL(string: track.artworkURL)) { img in
+                    img.resizable().scaledToFill()
+                } placeholder: {
+                    RoundedRectangle(cornerRadius: 12).fill(Color.indigo.opacity(0.12))
+                }
+                .frame(width: 52, height: 52)
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(track.title)
+                        .font(.body.weight(.semibold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                    Text(track.artist)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                Spacer()
+                if !track.durationText.isEmpty {
+                    Text(track.durationText)
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .padding(.vertical, 6)
+            .padding(.horizontal, 10)
+            .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+struct MiniPlayerBar: View {
+    @EnvironmentObject var player: AudioPlayerManager
+    let track: Track
+    let onExpand: () -> Void
+
+    var body: some View {
+        HStack(spacing: 12) {
+            AsyncImage(url: URL(string: track.artworkURL)) { img in
+                img.resizable().scaledToFill()
+            } placeholder: {
+                RoundedRectangle(cornerRadius: 10).fill(Color.indigo.opacity(0.18))
+            }
+            .frame(width: 42, height: 42)
+            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(track.title).font(.subheadline.weight(.semibold)).lineLimit(1)
+                Text(track.artist).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            }
+            Spacer()
+            if player.isBuffering {
+                ProgressView().scaleEffect(0.85)
+            } else {
+                Button { player.togglePlayPause() } label: {
+                    Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
+                        .font(.title3)
+                        .frame(width: 36, height: 36)
+                }
+            }
+            Button { player.playNext() } label: {
+                Image(systemName: "forward.fill").font(.body)
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .shadow(color: .black.opacity(0.08), radius: 10, y: 4)
+        .onTapGesture(perform: onExpand)
+    }
+}
+
+struct IsolatedSeekBar: View {
+    @ObservedObject var progress: PlaybackProgressState
+    let onSeek: (Double) -> Void
+
+    var body: some View {
+        VStack(spacing: 4) {
+            Slider(
+                value: Binding(
+                    get: { min(progress.currentTime, max(progress.duration, 1)) },
+                    set: { onSeek($0) }
+                ),
+                in: 0...max(progress.duration, 1)
+            )
+            .tint(.indigo)
+
+            HStack {
+                Text(formatTime(progress.currentTime))
+                Spacer()
+                Text(formatTime(progress.duration))
+            }
+            .font(.caption.monospacedDigit())
+            .foregroundStyle(.secondary)
+        }
+    }
+
+    private func formatTime(_ secs: Double) -> String {
+        guard secs.isFinite, secs >= 0 else { return "0:00" }
+        let total = Int(secs)
+        return String(format: "%d:%02d", total / 60, total % 60)
+    }
+}
+
+struct NowPlayingSheet: View {
+    @EnvironmentObject var player: AudioPlayerManager
+    @EnvironmentObject var library: LibraryStore
+
+    var body: some View {
+        ZStack {
+            LinearGradient(
+                colors: [
+                    Color(red: 0.96, green: 0.96, blue: 1.0),
+                    Color(red: 0.89, green: 0.90, blue: 0.99)
+                ],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
+            .ignoresSafeArea()
+
+            if let track = player.currentTrack {
+                VStack(spacing: 24) {
+                    Spacer(minLength: 12)
+
+                    AsyncImage(url: URL(string: track.artworkURL)) { img in
+                        img.resizable().scaledToFill()
+                    } placeholder: {
+                        RoundedRectangle(cornerRadius: 28).fill(Color.indigo.opacity(0.15))
+                    }
+                    .frame(width: 290, height: 290)
+                    .clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
+                    .shadow(color: Color.indigo.opacity(0.22), radius: 24, y: 12)
+
+                    HStack {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(track.title)
+                                .font(.title2.bold())
+                                .lineLimit(1)
+                            Text(track.artist)
+                                .font(.body)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                        Spacer()
+                        Button { library.toggleFavorite(track) } label: {
+                            Image(systemName: library.isFavorite(track) ? "heart.fill" : "heart")
+                                .font(.title2)
+                                .foregroundStyle(library.isFavorite(track) ? .pink : .secondary)
+                        }
+                    }
+
+                    IsolatedSeekBar(progress: player.progress) { secs in
+                        player.seek(to: secs)
+                    }
+
+                    HStack(spacing: 42) {
+                        Button { player.playPrevious() } label: {
+                            Image(systemName: "backward.fill").font(.title)
+                        }
+                        Button { player.togglePlayPause() } label: {
+                            Image(systemName: player.isPlaying ? "pause.circle.fill" : "play.circle.fill")
+                                .font(.system(size: 64))
+                                .foregroundStyle(Color(red: 0.35, green: 0.33, blue: 0.90))
+                        }
+                        Button { player.playNext() } label: {
+                            Image(systemName: "forward.fill").font(.title)
+                        }
+                    }
+                    .foregroundStyle(.primary)
+
+                    if let err = player.errorMessage {
+                        Text(err).font(.caption).foregroundStyle(.red)
+                    }
+
+                    Spacer()
+                }
+                .padding(.horizontal, 28)
+            }
+        }
+    }
+}

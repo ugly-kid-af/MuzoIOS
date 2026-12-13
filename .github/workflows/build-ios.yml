@@ -1,0 +1,44 @@
+name: Build Unsigned Muzo IPA
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main, cb ]
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode Project
+        run: xcodegen generate
+
+      - name: Build Unsigned Release App
+        run: |
+          xcodebuild \
+            -project MuzoIOS.xcodeproj \
+            -scheme MuzoIOS \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build
+
+      - name: Package Muzo.ipa
+        run: |
+          mkdir -p Payload
+          APP_PATH=$(find build/Build/Products/Release-iphoneos -maxdepth 1 -name "*.app" -print -quit)
+          test -n "$APP_PATH"
+          cp -R "$APP_PATH" Payload/
+          zip -qry Muzo.ipa Payload
+
+      - name: Upload Muzo.ipa Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Muzo-iOS-Unsigned
+          path: Muzo.ipa
