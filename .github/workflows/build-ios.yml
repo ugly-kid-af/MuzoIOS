@@ -4,6 +4,9 @@ on:
   push:
     branches: [ main, cb ]
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: macos-latest
@@ -42,3 +45,11 @@ jobs:
         with:
           name: Muzo-iOS-Unsigned
           path: Muzo.ipa
+
+      - name: Publish Muzo.ipa to GitHub Releases
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: latest
+          name: Muzo iOS (Latest)
+          make_latest: true
+          files: Muzo.ipa
