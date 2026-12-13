@@ -21,7 +21,6 @@ final class AudioPlayerManager: ObservableObject {
     @Published var shuffleEnabled: Bool = false
     @Published var repeatOne: Bool = false
     @Published var playbackRate: Float = 1.0
-    @Published var sleepTimerMinutes: Int? = nil
     @Published var activeSourceLabel: String = ""
     @Published var errorMessage: String?
 
@@ -30,53 +29,18 @@ final class AudioPlayerManager: ObservableObject {
     private var player: AVPlayer?
     private var timeObserver: Any?
     private var endObserver: NSObjectProtocol?
-    private var errorEndObserver: NSObjectProtocol?
-    private var interruptionObserver: NSObjectProtocol?
     private var statusObservation: NSKeyValueObservation?
-    private var sleepTask: Task<Void, Never>?
     private var loadGeneration: Int = 0
 
     private init() {
         configureAudioSession()
         configureRemoteCommands()
-        observeAudioInterruptions()
     }
 
     private func configureAudioSession() {
         let session = AVAudioSession.sharedInstance()
-        do {
-            try session.setCategory(.playback, mode: .default, options: [.allowAirPlay, .allowBluetoothA2DP])
-            try session.setActive(true, options: [])
-        } catch {
-            errorMessage = "Audio session error: \(error.localizedDescription)"
-        }
-    }
-
-    private func observeAudioInterruptions() {
-        interruptionObserver = NotificationCenter.default.addObserver(
-            forName: AVAudioSession.interruptionNotification,
-            object: AVAudioSession.sharedInstance(),
-            queue: .main
-        ) { [weak self] note in
-            guard let info = note.userInfo,
-                  let typeVal = info[AVAudioSessionInterruptionTypeKey] as? UInt,
-                  let type = AVAudioSession.InterruptionType(rawValue: typeVal) else { return }
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                if type == .began {
-                    self.isPlaying = false
-                } else if type == .ended {
-                    let optsVal = info[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
-                    let opts = AVAudioSession.InterruptionOptions(rawValue: optsVal)
-                    if opts.contains(.shouldResume) {
-                        self.configureAudioSession()
-                        self.player?.play()
-                        self.player?.rate = self.playbackRate
-                        self.isPlaying = true
-                    }
-                }
-            }
-        }
+        try? session.setCategory(.playback, mode: .default, options: [.allowAirPlay, .allowBluetoothA2DP])
+        try? session.setActive(true)
     }
 
     func play(track: Track, in list: [Track] = []) {
@@ -100,8 +64,8 @@ final class AudioPlayerManager: ObservableObject {
             player.pause()
             isPlaying = false
         } else {
-            player.play()
             player.rate = playbackRate
+            player.play()
             isPlaying = true
         }
         updateNowPlayingInfo()
@@ -113,24 +77,6 @@ final class AudioPlayerManager: ObservableObject {
         playbackRate = rates[(idx + 1) % rates.count]
         if isPlaying {
             player?.rate = playbackRate
-        }
-        updateNowPlayingInfo()
-    }
-
-    func cycleSleepTimer() {
-        let options: [Int?] = [nil, 15, 30, 60]
-        let idx = options.firstIndex(where: { $0 == sleepTimerMinutes }) ?? 0
-        sleepTimerMinutes = options[(idx + 1) % options.count]
-        sleepTask?.cancel()
-        if let mins = sleepTimerMinutes {
-            sleepTask = Task { @MainActor [weak self] in
-                try? await Task.sleep(nanoseconds: UInt64(mins) * 60 * 1_000_000_000)
-                guard !Task.isCancelled, let self else { return }
-                self.player?.pause()
-                self.isPlaying = false
-                self.sleepTimerMinutes = nil
-                self.updateNowPlayingInfo()
-            }
         }
     }
 
@@ -178,25 +124,21 @@ final class AudioPlayerManager: ObservableObject {
         isBuffering = true
         isPlaying = false
         errorMessage = nil
-        activeSourceLabel = "Connecting..."
+        activeSourceLabel = "Resolving stream..."
         progress.currentTime = 0
         progress.duration = 1
         configureAudioSession()
 
         do {
-            let resolved: ResolvedStream
-            if track.id.hasPrefix("audius_"),
-               let rawId = track.id.split(separator: "_").last,
-               let url = URL(string: "https://discoveryprovider.audius.co/v1/tracks/\(rawId)/stream?app_name=MuzoIOS") {
-                resolved = ResolvedStream(url: url, headers: ["User-Agent": "MuzoIOS/1.0"], durationSeconds: 0, sourceLabel: "Audius")
-            } else {
-                resolved = try await InnerTubeService.shared.resolveStream(track: track)
-            }
-
+            let resolved = try await InnerTubeService.shared.resolveStream(track: track)
             guard gen == loadGeneration else { return }
             cleanupPlayer()
 
-            let asset = AVURLAsset(url: resolved.url, options: ["AVURLAssetHTTPHeaderFieldsKey": resolved.headers])
+            let headers = [
+                "User-Agent": resolved.userAgent,
+                "Referer": "https://music.youtube.com/"
+            ]
+            let asset = AVURLAsset(url: resolved.url, options: ["AVURLAssetHTTPHeaderFieldsKey": headers])
             let item = AVPlayerItem(asset: asset)
             let avPlayer = AVPlayer(playerItem: item)
             avPlayer.automaticallyWaitsToMinimizeStalling = true
@@ -210,12 +152,10 @@ final class AudioPlayerManager: ObservableObject {
                     case .failed:
                         self.isBuffering = false
                         self.isPlaying = false
-                        self.errorMessage = observedItem.error?.localizedDescription ?? "Stream failed to load"
+                        let reason = observedItem.error?.localizedDescription ?? "Stream failed to decode"
+                        self.errorMessage = reason
                     case .readyToPlay:
                         self.isBuffering = false
-                        self.isPlaying = true
-                        avPlayer.play()
-                        avPlayer.rate = self.playbackRate
                     default:
                         break
                     }
@@ -246,21 +186,10 @@ final class AudioPlayerManager: ObservableObject {
                 }
             }
 
-            errorEndObserver = NotificationCenter.default.addObserver(
-                forName: .AVPlayerItemFailedToPlayToEndTime,
-                object: item,
-                queue: .main
-            ) { [weak self] note in
-                Task { @MainActor [weak self] in
-                    guard let self, gen == self.loadGeneration else { return }
-                    let err = (note.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? Error)?.localizedDescription ?? "Playback interrupted"
-                    self.errorMessage = err
-                    self.isPlaying = false
-                }
-            }
-
             avPlayer.play()
             avPlayer.rate = playbackRate
+            isPlaying = true
+            isBuffering = false
             activeSourceLabel = resolved.sourceLabel
             updateNowPlayingInfo()
         } catch {
@@ -281,12 +210,8 @@ final class AudioPlayerManager: ObservableObject {
         if let end = endObserver {
             NotificationCenter.default.removeObserver(end)
         }
-        if let ferr = errorEndObserver {
-            NotificationCenter.default.removeObserver(ferr)
-        }
         timeObserver = nil
         endObserver = nil
-        errorEndObserver = nil
         player?.pause()
     }
 
@@ -312,7 +237,7 @@ final class AudioPlayerManager: ObservableObject {
 
     private func updateNowPlayingInfo() {
         guard let track = currentTrack else { return }
-        let info: [String: Any] = [
+        var info: [String: Any] = [
             MPMediaItemPropertyTitle: track.title,
             MPMediaItemPropertyArtist: track.artist,
             MPNowPlayingInfoPropertyElapsedPlaybackTime: progress.currentTime,

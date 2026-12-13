@@ -88,10 +88,7 @@ actor InnerTubeService {
         var found: [Track] = []
         var seen = Set<String>()
         extractTracks(from: root, into: &found, seen: &seen)
-        if !found.isEmpty { return found }
-
-        // Fallback search via Audius catalog so users always get playable tracks
-        return (try? await searchAudius(query: query)) ?? []
+        return found
     }
 
     func resolveStream(track: Track) async throws -> ResolvedStream {
@@ -99,6 +96,7 @@ actor InnerTubeService {
             return cached.stream
         }
 
+        // 1. Try YouTube InnerTube player clients
         for client in playerClients {
             if let resolved = try? await resolveWithClient(videoId: track.id, client: client) {
                 streamCache[track.id] = (resolved, Date().addingTimeInterval(2 * 3600))
@@ -106,13 +104,14 @@ actor InnerTubeService {
             }
         }
 
-        if let audius = try? await resolveFromAudius(query: "\(track.title) \(track.artist)") {
-            streamCache[track.id] = (audius, Date().addingTimeInterval(3600))
-            return audius
+        // 2. Fallback to Audius public stream API so playback still works when InnerTube blocks direct URLs
+        if let audiusStream = try? await resolveFromAudius(query: "\(track.title) \(track.artist)") {
+            streamCache[track.id] = (audiusStream, Date().addingTimeInterval(3600))
+            return audiusStream
         }
 
-        throw NSError(domain: "MuzoAudio", code: -1009, userInfo: [
-            NSLocalizedDescriptionKey: "No playable audio stream found for \(track.title)."
+        throw NSError(domain: "MuzoPlayer", code: -1001, userInfo: [
+            NSLocalizedDescriptionKey: "No playable audio stream returned for \(track.title)."
         ])
     }
 
@@ -156,19 +155,14 @@ actor InnerTubeService {
 
         guard let streamingData = json["streamingData"] as? [String: Any] else { return nil }
 
-        let headers = [
-            "User-Agent": client.userAgent,
-            "Referer": "https://music.youtube.com/"
-        ]
-
         if let hls = streamingData["hlsManifestUrl"] as? String, let hlsURL = URL(string: hls) {
-            return ResolvedStream(url: hlsURL, headers: headers, durationSeconds: 0, sourceLabel: "YT \(client.label) HLS")
+            return ResolvedStream(url: hlsURL, userAgent: client.userAgent, durationSeconds: 0, sourceLabel: "YT \(client.label) HLS")
         }
 
         let formats = (streamingData["adaptiveFormats"] as? [[String: Any]] ?? [])
         let audioOnly = formats.filter {
             let mime = ($0["mimeType"] as? String ?? "").lowercased()
-            return mime.hasPrefix("audio/mp4") && ($0["url"] as? String) != nil
+            return (mime.hasPrefix("audio/mp4") || mime.hasPrefix("audio/webm")) && ($0["url"] as? String) != nil
         }
         let sorted = audioOnly.sorted {
             ($0["bitrate"] as? Int ?? 0) > ($1["bitrate"] as? Int ?? 0)
@@ -177,7 +171,7 @@ actor InnerTubeService {
             let durMs = Double(best["approxDurationMs"] as? String ?? "0") ?? 0
             return ResolvedStream(
                 url: streamURL,
-                headers: headers,
+                userAgent: client.userAgent,
                 durationSeconds: durMs / 1000.0,
                 sourceLabel: "YT \(client.label)"
             )
@@ -190,9 +184,7 @@ actor InnerTubeService {
         guard let searchURL = URL(string: "https://discoveryprovider.audius.co/v1/tracks/search?query=\(encoded)&app_name=MuzoIOS") else {
             return nil
         }
-        var req = URLRequest(url: searchURL)
-        req.timeoutInterval = 12
-        let (data, _) = try await URLSession.shared.data(for: req)
+        let (data, _) = try await URLSession.shared.data(from: searchURL)
         guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
               let tracks = root["data"] as? [[String: Any]],
               let first = tracks.first,
@@ -203,35 +195,10 @@ actor InnerTubeService {
         let dur = Double(first["duration"] as? Int ?? 0)
         return ResolvedStream(
             url: streamURL,
-            headers: ["User-Agent": "MuzoIOS/1.0"],
+            userAgent: "MuzoIOS/1.0",
             durationSeconds: dur,
-            sourceLabel: "Audius"
+            sourceLabel: "Audius Stream"
         )
-    }
-
-    private func searchAudius(query: String) async throws -> [Track] {
-        let encoded = query.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? query
-        guard let searchURL = URL(string: "https://discoveryprovider.audius.co/v1/tracks/search?query=\(encoded)&app_name=MuzoIOS") else {
-            return []
-        }
-        var req = URLRequest(url: searchURL)
-        req.timeoutInterval = 12
-        let (data, _) = try await URLSession.shared.data(for: req)
-        guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let tracks = root["data"] as? [[String: Any]] else {
-            return []
-        }
-        return tracks.prefix(25).compactMap { item in
-            guard let id = item["id"] as? String, !id.isEmpty,
-                  let title = item["title"] as? String else { return nil }
-            let user = item["user"] as? [String: Any]
-            let artist = user?["name"] as? String ?? "Independent Artist"
-            let artworkDict = item["artwork"] as? [String: Any]
-            let art = (artworkDict?["480x480"] as? String) ?? (artworkDict?["150x150"] as? String) ?? ""
-            let secs = item["duration"] as? Int ?? 0
-            let durText = secs > 0 ? String(format: "%d:%02d", secs / 60, secs % 60) : ""
-            return Track(id: "audius_\(id)", title: title, artist: artist, artworkURL: art, durationText: durText)
-        }
     }
 
     private func extractTracks(from node: Any, into list: inout [Track], seen: inout Set<String>) {
