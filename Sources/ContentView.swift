@@ -24,8 +24,8 @@ struct ContentView: View {
                 MiniPlayerBar(track: track) {
                     showNowPlaying = true
                 }
-                .padding(.horizontal, 12)
-                .padding(.bottom, 56)
+                .padding(.horizontal, 14)
+                .padding(.bottom, 86)
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
@@ -33,6 +33,7 @@ struct ContentView: View {
             NowPlayingSheet()
                 .environmentObject(player)
                 .environmentObject(library)
+                .presentationDetents([.large])
                 .presentationDragIndicator(.visible)
         }
     }
@@ -80,7 +81,7 @@ struct SearchDiscoverView: View {
                         )
                         .padding(.top, 48)
                     } else {
-                        LazyVStack(spacing: 8) {
+                        LazyVStack(spacing: 10) {
                             ForEach(results) { track in
                                 TrackRow(track: track) {
                                     library.recordRecent(track)
@@ -89,7 +90,7 @@ struct SearchDiscoverView: View {
                             }
                         }
                         .padding(.horizontal, 16)
-                        .padding(.bottom, 120)
+                        .padding(.bottom, 168)
                     }
                 }
                 .padding(.top, 8)
@@ -123,33 +124,54 @@ struct LibraryTabView: View {
 
     var body: some View {
         NavigationStack {
-            List {
-                if !library.favorites.isEmpty {
-                    Section("Favorites") {
-                        ForEach(library.favorites) { track in
-                            TrackRow(track: track) {
-                                player.play(track: track, in: library.favorites)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    if !library.favorites.isEmpty {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text("Favorites")
+                                .font(.headline)
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 4)
+                            LazyVStack(spacing: 10) {
+                                ForEach(library.favorites) { track in
+                                    TrackRow(track: track) {
+                                        player.play(track: track, in: library.favorites)
+                                    }
+                                }
                             }
                         }
                     }
-                }
-                if !library.recents.isEmpty {
-                    Section("Recently Played") {
-                        ForEach(library.recents) { track in
-                            TrackRow(track: track) {
-                                player.play(track: track, in: library.recents)
+
+                    if !library.recents.isEmpty {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text("Recently Played")
+                                .font(.headline)
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 4)
+                            LazyVStack(spacing: 10) {
+                                ForEach(library.recents) { track in
+                                    TrackRow(track: track) {
+                                        player.play(track: track, in: library.recents)
+                                    }
+                                }
                             }
                         }
                     }
+
+                    if library.favorites.isEmpty && library.recents.isEmpty {
+                        ContentUnavailableView(
+                            "Your Library is empty",
+                            systemImage: "heart.circle",
+                            description: Text("Tracks you play or heart will show up here.")
+                        )
+                        .padding(.top, 60)
+                    }
                 }
-                if library.favorites.isEmpty && library.recents.isEmpty {
-                    ContentUnavailableView(
-                        "Your Library is empty",
-                        systemImage: "heart.circle",
-                        description: Text("Tracks you play or heart will show up here.")
-                    )
-                }
+                .padding(.horizontal, 16)
+                .padding(.top, 8)
+                .padding(.bottom, 168)
             }
+            .background(Color(.systemGroupedBackground))
             .navigationTitle("Library")
         }
     }
@@ -187,8 +209,8 @@ struct TrackRow: View {
                         .foregroundStyle(.secondary)
                 }
             }
-            .padding(.vertical, 6)
-            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .padding(.horizontal, 12)
             .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
         }
         .buttonStyle(.plain)
@@ -211,8 +233,14 @@ struct MiniPlayerBar: View {
             .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
 
             VStack(alignment: .leading, spacing: 2) {
-                Text(track.title).font(.subheadline.weight(.semibold)).lineLimit(1)
-                Text(track.artist).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                Text(track.title)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                Text(track.artist)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
             }
             Spacer()
             if player.isBuffering {
@@ -225,13 +253,15 @@ struct MiniPlayerBar: View {
                 }
             }
             Button { player.playNext() } label: {
-                Image(systemName: "forward.fill").font(.body)
+                Image(systemName: "forward.fill")
+                    .font(.body)
+                    .frame(width: 32, height: 36)
             }
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-        .shadow(color: .black.opacity(0.08), radius: 10, y: 4)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .shadow(color: .black.opacity(0.10), radius: 12, y: 4)
         .onTapGesture(perform: onExpand)
     }
 }
@@ -249,7 +279,7 @@ struct IsolatedSeekBar: View {
                 ),
                 in: 0...max(progress.duration, 1)
             )
-            .tint(.indigo)
+            .tint(Color(red: 0.35, green: 0.33, blue: 0.90))
 
             HStack {
                 Text(formatTime(progress.currentTime))
@@ -271,76 +301,82 @@ struct IsolatedSeekBar: View {
 struct NowPlayingSheet: View {
     @EnvironmentObject var player: AudioPlayerManager
     @EnvironmentObject var library: LibraryStore
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         ZStack {
             LinearGradient(
-                colors: [
-                    Color(red: 0.96, green: 0.96, blue: 1.0),
-                    Color(red: 0.89, green: 0.90, blue: 0.99)
-                ],
+                colors: colorScheme == .dark
+                    ? [Color(red: 0.10, green: 0.10, blue: 0.16), Color(red: 0.05, green: 0.05, blue: 0.09)]
+                    : [Color(red: 0.97, green: 0.97, blue: 1.0), Color(red: 0.90, green: 0.91, blue: 0.99)],
                 startPoint: .topLeading,
                 endPoint: .bottomTrailing
             )
             .ignoresSafeArea()
 
             if let track = player.currentTrack {
-                VStack(spacing: 24) {
-                    Spacer(minLength: 12)
+                GeometryReader { geo in
+                    let artSize = min(geo.size.width - 56, geo.size.height * 0.42, 300)
+                    VStack(spacing: 22) {
+                        Spacer(minLength: 16)
 
-                    AsyncImage(url: URL(string: track.artworkURL)) { img in
-                        img.resizable().scaledToFill()
-                    } placeholder: {
-                        RoundedRectangle(cornerRadius: 28).fill(Color.indigo.opacity(0.15))
-                    }
-                    .frame(width: 290, height: 290)
-                    .clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
-                    .shadow(color: Color.indigo.opacity(0.22), radius: 24, y: 12)
-
-                    HStack {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(track.title)
-                                .font(.title2.bold())
-                                .lineLimit(1)
-                            Text(track.artist)
-                                .font(.body)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
+                        AsyncImage(url: URL(string: track.artworkURL)) { img in
+                            img.resizable().scaledToFill()
+                        } placeholder: {
+                            RoundedRectangle(cornerRadius: 26).fill(Color.indigo.opacity(0.15))
                         }
-                        Spacer()
-                        Button { library.toggleFavorite(track) } label: {
-                            Image(systemName: library.isFavorite(track) ? "heart.fill" : "heart")
-                                .font(.title2)
-                                .foregroundStyle(library.isFavorite(track) ? .pink : .secondary)
-                        }
-                    }
+                        .frame(width: artSize, height: artSize)
+                        .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
+                        .shadow(color: Color.indigo.opacity(0.22), radius: 22, y: 10)
 
-                    IsolatedSeekBar(progress: player.progress) { secs in
-                        player.seek(to: secs)
-                    }
-
-                    HStack(spacing: 42) {
-                        Button { player.playPrevious() } label: {
-                            Image(systemName: "backward.fill").font(.title)
+                        HStack(alignment: .center) {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(track.title)
+                                    .font(.title2.bold())
+                                    .foregroundStyle(.primary)
+                                    .lineLimit(1)
+                                Text(track.artist)
+                                    .font(.body)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
+                            Spacer()
+                            Button { library.toggleFavorite(track) } label: {
+                                Image(systemName: library.isFavorite(track) ? "heart.fill" : "heart")
+                                    .font(.title2)
+                                    .foregroundStyle(library.isFavorite(track) ? .pink : .secondary)
+                            }
                         }
-                        Button { player.togglePlayPause() } label: {
-                            Image(systemName: player.isPlaying ? "pause.circle.fill" : "play.circle.fill")
-                                .font(.system(size: 64))
-                                .foregroundStyle(Color(red: 0.35, green: 0.33, blue: 0.90))
-                        }
-                        Button { player.playNext() } label: {
-                            Image(systemName: "forward.fill").font(.title)
-                        }
-                    }
-                    .foregroundStyle(.primary)
 
-                    if let err = player.errorMessage {
-                        Text(err).font(.caption).foregroundStyle(.red)
-                    }
+                        IsolatedSeekBar(progress: player.progress) { secs in
+                            player.seek(to: secs)
+                        }
 
-                    Spacer()
+                        HStack(spacing: 44) {
+                            Button { player.playPrevious() } label: {
+                                Image(systemName: "backward.fill").font(.title)
+                            }
+                            Button { player.togglePlayPause() } label: {
+                                Image(systemName: player.isPlaying ? "pause.circle.fill" : "play.circle.fill")
+                                    .font(.system(size: 64))
+                                    .foregroundStyle(Color(red: 0.35, green: 0.33, blue: 0.90))
+                            }
+                            Button { player.playNext() } label: {
+                                Image(systemName: "forward.fill").font(.title)
+                            }
+                        }
+                        .foregroundStyle(.primary)
+                        .padding(.top, 4)
+
+                        if let err = player.errorMessage {
+                            Text(err).font(.caption).foregroundStyle(.red)
+                        }
+
+                        Spacer(minLength: 24)
+                    }
+                    .padding(.horizontal, 28)
+                    .frame(width: geo.size.width, height: geo.size.height)
                 }
-                .padding(.horizontal, 28)
             }
         }
     }
