@@ -10,7 +10,7 @@ struct Track: Identifiable, Codable, Hashable {
 
 struct ResolvedStream {
     let url: URL
-    let userAgent: String
+    let headers: [String: String]
     let durationSeconds: Double
     let sourceLabel: String
 }
@@ -43,7 +43,7 @@ final class LibraryStore: ObservableObject {
     func recordRecent(_ track: Track) {
         recents.removeAll(where: { $0.id == track.id })
         recents.insert(track, at: 0)
-        if recents.count > 30 { recents = Array(recents.prefix(30)) }
+        if recents.count > 40 { recents = Array(recents.prefix(40)) }
         save()
     }
 
